@@ -195,6 +195,8 @@ test('余额路由：本机 GET 走完凭据 → 上游 → 响应，并带上�
 		assert.equal(payload.balance.total, 107.54)
 		assert.equal(payload.balance.toppedUp, 107.54)
 		assert.equal(payload.lowThreshold, 20)
+		assert.equal(payload.client.pollMs.balance, 300_000, '轮询参数应随 payload 下发')
+		assert.equal(payload.client.idleAfterMs, 300_000)
 		assert.equal(stub.count(), 1)
 	} finally {
 		stub.restore()
@@ -212,6 +214,32 @@ test('余额路由：TTL 缓存命中不重复打上游，?refresh=1 强制穿�
 
 		await route.handler(fakeRequest({ url: BALANCE_PATH + '?refresh=1' }), fakeResponse())
 		assert.equal(stub.count(), 2, '?refresh=1 应穿透缓存')
+	} finally {
+		stub.restore()
+	}
+})
+
+test('余额路由：上游失败时降级返回上次成功数据（stale），不顶掉好数据', async () => {
+	const { routeFor } = await register(undefined)
+	const route = routeFor(BALANCE_PATH)
+	let failing = false
+	const stub = stubFetch(async () => {
+		if (failing) throw new Error('upstream down')
+		return { ok: true, json: async () => BALANCE_BODY }
+	})
+	try {
+		const first = fakeResponse()
+		await route.handler(fakeRequest(), first)
+		assert.equal(JSON.parse(first.captured.body).balance.total, 107.54)
+
+		failing = true
+		const second = fakeResponse()
+		await route.handler(fakeRequest({ url: BALANCE_PATH + '?refresh=1' }), second)
+		const payload = JSON.parse(second.captured.body)
+		assert.equal(payload.ok, true, '有成功缓存时，失败应降级为 stale 而不是报错')
+		assert.equal(payload.stale, true)
+		assert.equal(payload.balance.total, 107.54)
+		assert.match(payload.lastError, /upstream down/)
 	} finally {
 		stub.restore()
 	}

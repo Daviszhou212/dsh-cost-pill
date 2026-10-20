@@ -265,13 +265,17 @@ function mountDock(definition, react, options) {
 		}
 	}
 	module.apply(fakeCtx)
-	const rendered = react.render(component, { useProjection: () => options.getView(), sessionId: options.sessionId }, container)
+	const projectionReader = (name) => {
+		if (name === 'modelSelection') return options.getSelection ? options.getSelection() : undefined
+		return options.getView()
+	}
+	const rendered = react.render(component, { useProjection: projectionReader, sessionId: options.sessionId }, container)
 	activeDisposers.push(rendered.dispose)
 	return {
 		container,
 		root: () => findByClass(container, 'dcp_root'),
 		dispose: rendered.dispose,
-		rerender: () => react.render(component, { useProjection: () => options.getView(), sessionId: options.sessionId }, container)
+		rerender: () => react.render(component, { useProjection: projectionReader, sessionId: options.sessionId }, container)
 	}
 }
 
@@ -376,6 +380,89 @@ test('未定价模型：pill 金额带「+」后缀（金额只是已定价部�
 
 	const priced = mountDock(definition, createReact(), { view: SAMPLE_VIEW, getView: () => SAMPLE_VIEW })
 	assert.doesNotMatch(findButton(priced.container).textContent, /¥2\.033\+/, '全部定价时不应带 +')
+})
+
+test('未定价会话：单价行不渲染（wire 会给未定价模型补空 rates），价目来源仍显示', async () => {
+	const definition = await loadBundle()
+	globalThis.fetch = async () => ({ json: async () => ({ ok: false, error: 'unavailable' }) })
+	const view = {
+		...SAMPLE_VIEW,
+		cost: 0,
+		peakCost: 0,
+		offpeakCost: 0,
+		unpriced: ['zai-coding-cn/glm-5.3'],
+		models: [
+			{
+				key: 'zai-coding-cn/glm-5.3',
+				priced: false,
+				cost: 0,
+				rates: { offpeak: {}, peak: {} },
+				tokens: SAMPLE_VIEW.models[0].tokens,
+				cacheHitRate: 0.99
+			}
+		],
+		pricing: { source: 'builtin', url: 'https://api-docs.deepseek.com/quick_start/pricing', checkedAt: '2026-10-01', fetchedAt: null, error: null }
+	}
+	const dock = mountDock(definition, createReact(), { view, getView: () => view })
+	const button = findButton(dock.container)
+	button.dispatch('click', {})
+	const texts = collectText(dock.container)
+	assert.doesNotMatch(texts, /undefined/, '面板任何地方都不应出现字面 undefined')
+	assert.doesNotMatch(texts, /缓存命中/, '未定价时不应渲染单价数值行')
+	assert.match(texts, /价目来源/, '价目来源仍应显示')
+	assert.match(texts, /价格未知/, '分模型行应标注价格未知')
+})
+
+const QUOTA_BODY = () => ({
+	ok: true,
+	warnThreshold: 20,
+	fetchedAt: Date.now(),
+	quota: {
+		level: 'lite',
+		fiveHour: { usedPercent: 31, used: 3720, limit: 12000, remaining: 8280, resetAt: Date.now() + 95.5 * 60_000 },
+		weekly: { usedPercent: 21, used: 25200, limit: 120000, remaining: 94800, resetAt: Date.now() + 3 * 24 * 3600_000 },
+		mcp: null
+	}
+})
+
+test('会话门控：modelSelection 判定路由，非 GLM 会话零额度请求，GLM 会话冷启动即拉', async () => {
+	const definition = await loadBundle()
+	const calls = []
+	globalThis.fetch = async (url) => {
+		calls.push(String(url))
+		return { json: async () => ({ ok: false, error: 'unavailable' }) }
+	}
+	// 非 GLM：投影已明确路由时，即便回退样本判定也不该放行额度请求
+	let selection = { next: { provider: 'deepseek-official', model: 'deepseek-v4-flash' } }
+	const dock = mountDock(definition, createReact(), { view: SAMPLE_VIEW, getView: () => SAMPLE_VIEW, getSelection: () => selection })
+	await tick()
+	assert.equal(calls.filter((u) => u.includes('zai-quota')).length, 0, '已知非 GLM 路由不应请求额度')
+
+	// GLM 冷启动：view 的计费样本还是 deepseek（isZaiView 为假），也应立即拉额度
+	selection = { next: { provider: 'zai-coding-cn', model: 'glm-5.3' } }
+	dock.rerender()
+	await tick()
+	assert.ok(calls.some((u) => u.includes('zai-quota')), 'GLM 路由冷启动（尚无 zai 计费样本）应请求额度')
+})
+
+test('额度显示：stale 数据保留数字并标注「陈旧」，5h 摘要带重置倒计时', async () => {
+	const definition = await loadBundle()
+	globalThis.fetch = async (url) => {
+		if (String(url).includes('zai-quota')) {
+			return { json: async () => ({ ...QUOTA_BODY(), stale: true, lastError: 'upstream down' }) }
+		}
+		return { json: async () => ({ ok: false, error: 'unavailable' }) }
+	}
+	const selection = { next: { provider: 'zai-coding-cn', model: 'glm-5.3' } }
+	const dock = mountDock(definition, createReact(), { view: SAMPLE_VIEW, getView: () => SAMPLE_VIEW, getSelection: () => selection })
+	await tick()
+
+	const button = findButton(dock.container)
+	assert.match(button.textContent, /额度 5h 69% · 7d 79% · 1h35m/, 'pill 摘要应含 5h 重置倒计时')
+	button.dispatch('click', {})
+	const texts = collectText(dock.container)
+	assert.match(texts, /陈旧/, 'stale 数据的小节标题应标注')
+	assert.doesNotMatch(texts, /额度不可用/, 'stale 不等于失败，不应显示不可用')
 })
 
 test('内容：pill 文案与面板（明细 / 账户余额 / 分模型 / 单价 / 价目来源）齐备', async () => {
