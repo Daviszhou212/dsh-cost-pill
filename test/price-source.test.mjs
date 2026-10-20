@@ -122,9 +122,12 @@ test('抓取：HTML 夹具 → 价目；失败时降级且不抛', async () => {
 		assert.equal(called, 0, 'TTL 内不应重新抓取')
 
 		// 断网 + 缓存过期 → 用过期缓存兜底，并带上原因
+		// now 显式拨到 1 秒后：不能依赖两次调用之间真实流逝 ≥1ms —— GitHub 的
+		// runner 能把整个测试跑进同一毫秒，`now - fetchedAt > ttlMs(0)` 就不成立。
 		const stale = await loadPricingModels({
 			cachePath: cache.path,
 			ttlMs: 0,
+			now: Date.now() + 1_000,
 			fetchImpl: async () => {
 				throw new Error('offline')
 			}
