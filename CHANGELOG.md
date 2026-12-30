@@ -2,6 +2,17 @@
 
 本文件记录对外可见的变更。版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## 0.2.1 — 2026-12-29
+
+**兼容 DSH 0.4.0-rc.2**
+
+- 放宽 `engines.dsh` 到 `>=0.1.5-rc.1 <0.5.0`（原上限 `<0.3.0` 导致 0.4.0-rc.2 下
+  插件被 `incompatible-version` 拒绝加载），`peerDependencies` 中的 DSH 包范围同步放宽。
+- `peerDependencies.react` 改为 `^18.2.0 || ^19.0.0`：Web/Desktop 客户端已运行 React 19。
+- `dsh.compatibility.dshReleases` 增加 `0.4.0-rc.2: compatible`。
+- 插槽 `order` 从 1 改为 2：官方 `dsh-client-ui-chat` 现注册 `activity`(0) 与 `usage`(1)
+  两个 dock 条目，避免与 `usage` 同序排序不确定。
+
 ## 0.2.0 — 2026-10-20
 
 **改进（对标 dsh-glm-quota-dock 的五项工程实践）**
